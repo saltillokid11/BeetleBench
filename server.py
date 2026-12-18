@@ -260,6 +260,63 @@ def parse_storage(raw: str) -> list[dict]:
     return rows
 
 
+def parse_display_audio(disp_raw: str, cec_raw: str, audio_raw: str) -> dict:
+    info = {
+        "resolution": "Unknown",
+        "refresh_hz": None,
+        "display_state": "Unknown",
+        "cec_status": "Not exposed / N/A",
+        "audio_underruns": 0,
+        "audio_sample_rate": "Unknown",
+    }
+    m_res = re.search(r"(\d{3,4})\s*x\s*(\d{3,4})", disp_raw)
+    if m_res:
+        info["resolution"] = f"{m_res.group(1)}x{m_res.group(2)}"
+    m_hz = re.search(r"(?:fps=|refreshRate=|@ )([\d.]+)", disp_raw)
+    if m_hz:
+        try:
+            info["refresh_hz"] = round(float(m_hz.group(1)), 1)
+        except ValueError:
+            pass
+    m_st = re.search(r"mState=([A-Z_]+)", disp_raw)
+    if m_st:
+        info["display_state"] = m_st.group(1)
+    if cec_raw and "Can't find service" not in cec_raw:
+        if "mProhibitMode" in cec_raw or "HdmiCecLocalDevice" in cec_raw or "ActiveSource" in cec_raw:
+            info["cec_status"] = "Active / Service Running"
+        else:
+            info["cec_status"] = cec_raw.splitlines()[0][:80]
+    underruns = [int(x) for x in re.findall(r"underrun[s]?[:=\s]+(\d+)", audio_raw, re.I)]
+    if underruns:
+        info["audio_underruns"] = sum(underruns)
+    m_sr = re.search(r"Sample rate:\s*(\d+\s*Hz)", audio_raw, re.I)
+    if m_sr:
+        info["audio_sample_rate"] = m_sr.group(1)
+    return info
+
+
+def parse_gpu_mhz(raw: str) -> int | None:
+    m = re.search(r"(\d+)", raw or "")
+    if not m:
+        return None
+    val = int(m.group(1))
+    if val > 10_000_000:
+        return round(val / 1_000_000)
+    if val > 10_000:
+        return round(val / 1000)
+    return val
+
+
+def parse_boot_time_sec(raw: str) -> float | None:
+    for pat in (r"sf_stop_bootanim:\s*(\d+)", r"boot_progress_enable_screen:\s*(\d+)", r"wm_boot_animation_done:\s*(\d+)"):
+        m = re.search(pat, raw or "")
+        if m:
+            ms = int(m.group(1))
+            if 1000 <= ms <= 300000:
+                return round(ms / 1000.0, 1)
+    return None
+
+
 def parse_battery(raw: str) -> dict:
     info = {"level": None, "temp_c": None, "voltage_mv": None, "status": "Unknown"}
     m = re.search(r"level:\s*(\d+)", raw)
@@ -321,16 +378,28 @@ def capture_live_adb_snapshot(serial: str | None, package_name: str = "system_se
     _, gfx_raw, _ = adb_shell(serial, f"dumpsys gfxinfo {package_name} framestats 2>/dev/null | grep -E 'Total frames|Janky|50th|90th|95th|99th'", timeout=6)
     _, drop_raw, _ = adb_shell(serial, "dumpsys dropbox | head -n 25", timeout=6)
     _, batt_raw, _ = adb_shell(serial, "dumpsys battery", timeout=5)
+    _, disp_raw, _ = adb_shell(serial, "dumpsys display | grep -E 'mActiveDisplayMode|DisplayModeRecord|mState=|mBaseDisplayInfo|real ' | head -n 12", timeout=6)
+    _, cec_raw, _ = adb_shell(serial, "dumpsys hdmi_control 2>&1 | head -n 12", timeout=5)
+    _, audio_raw, _ = adb_shell(serial, "dumpsys media.audio_flinger 2>&1 | grep -iE 'Output thread|HDMI|underrun|Sample rate' | head -n 15", timeout=5)
+    _, gpu_raw, _ = adb_shell(serial, "cat /sys/class/mpgpu/cur_freq /sys/class/kgsl/kgsl-3d0/gpuclk /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null | head -n 1", timeout=5)
+    _, boot_ev_raw, _ = adb_shell(serial, "logcat -b events -d 2>/dev/null | grep -E 'sf_stop_bootanim|boot_progress_enable_screen|wm_boot_animation_done' | tail -n 5", timeout=6)
+    _, ota_raw, _ = adb_shell(serial, "logcat -d -v time -s update_engine:* UpdateEngineService:* 2>/dev/null | tail -n 25", timeout=5)
+    _, pstore_raw, _ = adb_shell(serial, "ls -la /sys/fs/pstore/ 2>&1; tail -n 20 /sys/fs/pstore/console-ramoops* 2>/dev/null", timeout=5)
     _, logcat_raw, _ = adb_shell(serial, "logcat -d -v time -t 35 2>&1", timeout=6)
     _, dmesg_raw, dmesg_err = adb_shell(serial, "dmesg -T 2>&1 | tail -n 45", timeout=6)
 
     thermals = parse_thermalservice(therm_raw)
     cpus = parse_cpu_freqs(cpu_raw)
+    gpu_mhz = parse_gpu_mhz(gpu_raw)
+    boot_time_s = parse_boot_time_sec(boot_ev_raw)
+    if boot_time_s is not None:
+        device["boot_time_s"] = boot_time_s
     wifi = parse_wifi(wifi_raw)
     storage = parse_storage(df_raw)
     memory = parse_meminfo(mem_raw)
     gfx = parse_gfxinfo(gfx_raw)
     battery = parse_battery(batt_raw)
+    display_audio = parse_display_audio(disp_raw, cec_raw, audio_raw)
 
     dmesg_restricted = "Operation not permitted" in dmesg_raw or "Operation not permitted" in dmesg_err
 
@@ -345,17 +414,21 @@ def capture_live_adb_snapshot(serial: str | None, package_name: str = "system_se
         "device": device,
         "thermals": thermals,
         "cpus": cpus,
+        "gpu_mhz": gpu_mhz,
         "wifi": wifi,
         "battery": battery,
+        "display_audio": display_audio,
         "bluetooth_raw": bt_raw or "(No Bluetooth info returned)",
         "camera_raw": cam_raw or "(No CameraService info returned)",
         "storage": storage,
         "memory": memory,
         "gfx": gfx,
         "dropbox_raw": drop_raw,
+        "ota_log_raw": ota_raw or "(No recent update_engine log entries in current logcat buffer)",
+        "pstore_raw": pstore_raw or "(Empty / no crash logs in /sys/fs/pstore)",
         "logcat_slice": logcat_raw or "(No logcat lines returned)",
         "dmesg_restricted": dmesg_restricted,
-        "dmesg_preview": dmesg_raw if not dmesg_restricted else "dmesg blocked on locked 'user' retail build (klogctl: Operation not permitted). Use 'Capture Lower-Level Bugreport' or 'Bugreport .zip Analyzer' to pull unlocked KERNEL LOG (dmesg) + tombstones!",
+        "dmesg_preview": dmesg_raw if not dmesg_restricted else "dmesg blocked on locked 'user' retail build (klogctl: Operation not permitted). Use 'Capture Lower-Level Kernel Bugreport' or 'Bugreport .zip Analyzer' to pull unlocked KERNEL LOG (dmesg) + tombstones!",
         "findings": findings,
     }
 
@@ -519,6 +592,7 @@ def generate_demo_snapshot(preset: str = "healthy", package_name: str = "com.exa
         "boot_reason": boot_reason,
         "kernel": "Linux localhost 5.15.110-amlogic-a311d2 #1 SMP PREEMPT aarch64",
         "uptime": f"{5400 + t*5}.12",
+        "boot_time_s": 18.4 if preset == "healthy" else 23.8,
         "ram_gb": 16.0,
     }
     status_labels = {0: "NONE (Healthy)", 1: "LIGHT Throttling", 2: "MODERATE Throttling", 3: "SEVERE Throttling"}
@@ -596,6 +670,29 @@ def generate_demo_snapshot(preset: str = "healthy", package_name: str = "com.exa
             f"{now_hms}.740  1104  1165 I MemMonitor: {package_name} PSS={pss_mb}MB NativeHeap={native_mb}MB (stable)",
             f"{now_hms}.912  1002  1091 I BtGatt: Peripheral HID connected (5GHz Wi-Fi active, RSSI={rssi}dBm)",
         ])
+    gpu_mhz = 400 if (preset != "healthy" and cpu_c >= 88) else (620 if preset != "healthy" else 800)
+    display_audio = {
+        "resolution": "3840x2160",
+        "refresh_hz": 30.0 if preset != "healthy" else 60.0,
+        "display_state": "ON",
+        "cec_status": "Active / HDMI-CEC Connected (ActiveSource=TV)",
+        "audio_underruns": 14 if preset != "healthy" else 0,
+        "audio_sample_rate": "48000 Hz",
+    }
+    ota_log_raw = (
+        "12-17 20:04:43 update_engine: UpdateStatus: UPDATE_STATUS_VERIFYING (target_slot=_b)\n"
+        "12-17 20:04:44 update_engine: ActionCompleted: ErrorCode::kNotEnoughSpace (48) — /data 97% full"
+        if preset != "healthy" else
+        "12-17 19:00:14 update_engine: markBootSuccessful() -> Slot _a marked bootable=true, successful=true\n"
+        "12-17 19:00:15 update_engine: ActionCompleted: ErrorCode::kSuccess (0)"
+    )
+    pstore_raw = (
+        "/sys/fs/pstore/console-ramoops-0 (present — previous thermal panic!)\n"
+        "[ 5412.881] thermal_zone0: soc_thermal reached 96200 mC (critical trip)\n"
+        "[ 5413.107] Kernel panic - not syncing: Fatal exception (mali_kbase)"
+        if preset != "healthy" else
+        "/sys/fs/pstore/ — 0 kernel crash logs (clean boot history)"
+    )
     return {
         "ok": True,
         "mode": f"demo_{preset}",
@@ -604,14 +701,18 @@ def generate_demo_snapshot(preset: str = "healthy", package_name: str = "com.exa
         "device": device,
         "thermals": thermals,
         "cpus": cpus,
+        "gpu_mhz": gpu_mhz,
         "wifi": wifi,
         "battery": battery,
+        "display_audio": display_audio,
         "bluetooth_raw": bt_raw,
         "camera_raw": cam_raw,
         "storage": storage,
         "memory": memory,
         "gfx": gfx,
         "dropbox_raw": "SYSTEM_BOOT (healthy)\n" + (f"app_crash: {package_name} OOM killed" if preset != "healthy" else "0 critical crashes"),
+        "ota_log_raw": ota_log_raw,
+        "pstore_raw": pstore_raw,
         "logcat_slice": logcat_slice,
         "dmesg_restricted": False,
         "dmesg_preview": dmesg_text,
@@ -824,6 +925,84 @@ def load_saved_run(bundle_name: str) -> dict:
         return {"ok": False, "error": f"Failed to read bundle: {exc}"}
 
 
+def compute_pvt_variance(demo: bool = False) -> dict:
+    """Compare saved unit runs (or a built-in 6-unit PVT pilot demo) against cohort medians & tolerances."""
+    units = []
+    if demo:
+        units = [
+            {"run_file": "PVT_Unit_01.zip", "serial": "PVT-LOT4-001", "hw_rev": "PVT_REV_B", "boot_s": 18.2, "rssi_dbm": -43, "peak_temp_c": 78.4, "worst_p99_ms": 18, "slot": "_a", "avb": "green"},
+            {"run_file": "PVT_Unit_02.zip", "serial": "PVT-LOT4-002", "hw_rev": "PVT_REV_B", "boot_s": 18.5, "rssi_dbm": -44, "peak_temp_c": 79.1, "worst_p99_ms": 19, "slot": "_a", "avb": "green"},
+            {"run_file": "PVT_Unit_03.zip", "serial": "PVT-LOT4-003", "hw_rev": "PVT_REV_B", "boot_s": 18.1, "rssi_dbm": -79, "peak_temp_c": 78.8, "worst_p99_ms": 18, "slot": "_a", "avb": "green"},
+            {"run_file": "PVT_Unit_04.zip", "serial": "PVT-LOT4-004", "hw_rev": "PVT_REV_B", "boot_s": 18.6, "rssi_dbm": -42, "peak_temp_c": 90.2, "worst_p99_ms": 29, "slot": "_b", "avb": "green"},
+            {"run_file": "PVT_Unit_05.zip", "serial": "PVT-LOT4-005", "hw_rev": "PVT_REV_B", "boot_s": 18.4, "rssi_dbm": -45, "peak_temp_c": 79.5, "worst_p99_ms": 19, "slot": "_a", "avb": "green"},
+            {"run_file": "PVT_Unit_06.zip", "serial": "PVT-LOT4-006", "hw_rev": "PVT_REV_B", "boot_s": 18.3, "rssi_dbm": -44, "peak_temp_c": 78.9, "worst_p99_ms": 17, "slot": "_b", "avb": "green"},
+        ]
+    else:
+        for z in sorted(RUNS_DIR.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
+            try:
+                with zipfile.ZipFile(z, "r") as zf:
+                    if "run_data.json" not in zf.namelist():
+                        continue
+                    data = json.loads(zf.read("run_data.json").decode("utf-8", errors="replace"))
+                    samples = data.get("samples") or []
+                    if not samples:
+                        continue
+                    last = samples[-1]
+                    dev = last.get("device") or {}
+                    temps = [s.get("thermals", {}).get("cpu_c") for s in samples if s.get("thermals", {}).get("cpu_c") is not None]
+                    rssis = [s.get("wifi", {}).get("rssi_dbm") for s in samples if s.get("wifi", {}).get("rssi_dbm") is not None]
+                    p99s = [s.get("gfx", {}).get("p99_ms") for s in samples if s.get("gfx", {}).get("p99_ms") is not None]
+                    units.append({
+                        "run_file": z.name,
+                        "serial": dev.get("serial") or data.get("run_name") or z.stem,
+                        "hw_rev": dev.get("hw_rev") or "—",
+                        "boot_s": dev.get("boot_time_s"),
+                        "rssi_dbm": round(sum(rssis) / len(rssis)) if rssis else None,
+                        "peak_temp_c": max(temps) if temps else None,
+                        "worst_p99_ms": max(p99s) if p99s else None,
+                        "slot": dev.get("slot") or "—",
+                        "avb": dev.get("avb") or "—",
+                    })
+            except Exception:
+                continue
+
+    def median(vals):
+        clean = sorted(v for v in vals if v is not None)
+        if not clean:
+            return None
+        mid = len(clean) // 2
+        return round(clean[mid] if len(clean) % 2 == 1 else (clean[mid - 1] + clean[mid]) / 2, 1)
+
+    med_boot = median([u["boot_s"] for u in units])
+    med_rssi = median([u["rssi_dbm"] for u in units])
+    med_temp = median([u["peak_temp_c"] for u in units])
+
+    outlier_count = 0
+    for u in units:
+        flags = []
+        if med_boot is not None and u["boot_s"] is not None and u["boot_s"] > med_boot + 3.0:
+            flags.append(f"Slow Boot (+{round(u['boot_s'] - med_boot, 1)}s)")
+        if med_rssi is not None and u["rssi_dbm"] is not None and u["rssi_dbm"] < med_rssi - 5.0:
+            flags.append(f"Weak Wi-Fi Antenna ({round(u['rssi_dbm'] - med_rssi, 1)} dBm vs median)")
+        if med_temp is not None and u["peak_temp_c"] is not None and u["peak_temp_c"] > med_temp + 6.0:
+            flags.append(f"Hot Thermal Outlier (+{round(u['peak_temp_c'] - med_temp, 1)}°C vs median — check TIM pad!)")
+        if u["worst_p99_ms"] is not None and u["worst_p99_ms"] > 22:
+            flags.append(f"FPS 1% Low Stutter (p99={u['worst_p99_ms']}ms)")
+        u["flags"] = flags
+        u["status"] = "OUTLIER" if flags else "PASS"
+        if flags:
+            outlier_count += 1
+
+    return {
+        "ok": True,
+        "demo": demo,
+        "unit_count": len(units),
+        "outlier_count": outlier_count,
+        "medians": {"boot_s": med_boot, "rssi_dbm": med_rssi, "peak_temp_c": med_temp},
+        "units": units,
+    }
+
+
 def list_saved_runs() -> list[dict]:
     items = []
     for z in sorted(RUNS_DIR.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
@@ -904,6 +1083,10 @@ class BeetleBenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/foreground_pkg":
             serial = qs.get("serial", [None])[0]
             return self.send_json(get_foreground_package(serial))
+
+        if parsed.path == "/api/pvt_compare":
+            demo = qs.get("demo", ["0"])[0] in ("1", "true", "yes")
+            return self.send_json(compute_pvt_variance(demo=demo))
 
         if parsed.path == "/api/download_bundle":
             name = os.path.basename(qs.get("name", [""])[0])

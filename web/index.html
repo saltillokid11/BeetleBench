@@ -76,13 +76,14 @@
       <div class="nav-item" data-view="thermal"><span>🔥 Thermal &amp; CPU Lab</span><span class="nav-badge" id="badgeTemp">--</span></div>
       <div class="nav-item" data-view="fps"><span>🎮 FPS &amp; Frame-Pacing Lab</span><span class="nav-badge" id="badgeFps">--</span></div>
       <div class="nav-item" data-view="memory"><span>🧠 Memory Leak Lab</span><span class="nav-badge" id="badgeMem">--</span></div>
-      <div class="nav-item" data-view="subsystems"><span>📡 Wi-Fi, BT &amp; Camera Lab</span><span class="nav-badge" id="badgeBand">--</span></div>
+      <div class="nav-item" data-view="subsystems"><span>📡 Wi-Fi, BT, Cam &amp; HDMI</span><span class="nav-badge" id="badgeBand">--</span></div>
       <div class="nav-item" data-view="ota"><span>🔄 OTA &amp; Slot A/B Lab</span><span class="nav-badge" id="badgeSlot">--</span></div>
 
       <div class="nav-section">Log &amp; Archive Analysis</div>
       <div class="nav-item" data-view="bugreport"><span>📦 Bugreport .zip Analyzer</span><span class="nav-badge" id="badgeTombs">0</span></div>
 
       <div class="nav-section">Sign-Off &amp; Interpretation</div>
+      <div class="nav-item" data-view="pvt"><span>🏭 PVT Multi-Unit Variance</span><span class="nav-badge" id="badgePvt">0</span></div>
       <div class="nav-item" data-view="checklist"><span>✅ Gate Checklist</span><span class="nav-badge" id="badgeChecklist">0%</span></div>
       <div class="nav-item" data-view="report"><span>📊 Run Interpretation &amp; Export</span><span class="nav-badge" id="badgeVerdict">--</span></div>
 
@@ -312,11 +313,12 @@
           </div>
 
           <div class="card">
-            <h2>CPU Cluster Clocks (MHz) <span class="pill info">Drop Below Max = Throttling</span></h2>
+            <h2>CPU &amp; GPU Clocks (MHz) <span class="pill info" id="pillGpuClock">GPU: -- MHz</span></h2>
             <div class="chart-wrap" id="chartClocks"></div>
             <div class="chart-legend">
               <span><i class="legend-swatch" style="background:#38bdf8"></i>Efficiency Core (cpu0)</span>
               <span><i class="legend-swatch" style="background:#a855f7"></i>Performance Core (cpu4)</span>
+              <span><i class="legend-swatch" style="background:#22c55e"></i>GPU Clock (MHz)</span>
             </div>
           </div>
         </div>
@@ -455,13 +457,18 @@
       <section id="view-subsystems" class="view">
         <div class="view-header">
           <div>
-            <h1>📡 Wi-Fi, Bluetooth, Camera &amp; Storage Lab</h1>
-            <p>Validate <code>2.4 GHz</code> Wi-Fi/BT coexistence, Bluetooth peripheral HCI reasons, Camera ISP locks, eMMC storage fullness, and Sleep/Wake recovery.</p>
+            <h1>📡 Wi-Fi, Bluetooth, Camera, HDMI &amp; Storage Lab</h1>
+            <p>Validate <code>2.4 GHz</code> Wi-Fi/BT coexistence, HDMI resolution/CEC/audio underruns, Bluetooth peripheral HCI reasons, Camera ISP locks, eMMC storage fullness, and Sleep/Wake recovery.</p>
           </div>
           <button id="btnSleepWake" class="sm primary">⚡ Run 1x Sleep/Wake Cycle (ADB)</button>
         </div>
 
         <div class="grid grid-2">
+          <div class="card">
+            <h2>Display / HDMI / CEC &amp; Audio-over-HDMI</h2>
+            <table><tbody id="displayAudioTable"><tr><td style="color:var(--muted)">Capture a snapshot to inspect active resolution, refresh rate (Hz), HDMI-CEC, and audio underruns.</td></tr></tbody></table>
+          </div>
+
           <div class="card">
             <h2>Wi-Fi Radio &amp; Network Fault-Injection (<code>tc/netem</code>)</h2>
             <table><tbody id="wifiTable"><tr><td style="color:var(--muted)">No capture yet.</td></tr></tbody></table>
@@ -539,7 +546,7 @@ sudo tcpdump -i wlan0 host &lt;DEVICE_IP&gt; -w privacy_audit.pcap</pre>
           </div>
         </div>
 
-        <div class="grid grid-2">
+        <div class="grid grid-2" style="margin-bottom:14px;">
           <div class="card">
             <h2>Active Security &amp; Boot State</h2>
             <table><tbody id="otaStateTable"><tr><td style="color:var(--muted)">Capture a snapshot to read OTA &amp; AVB state.</td></tr></tbody></table>
@@ -556,6 +563,17 @@ sudo tcpdump -i wlan0 host &lt;DEVICE_IP&gt; -w privacy_audit.pcap</pre>
                 <tr><td><code>52</code></td><td><code>kFilesystemVerifierError</code></td><td>Read-back SHA-256 mismatch on inactive slot (flash/eMMC error)</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>Live <code>update_engine</code> OTA Log Stream</h2>
+            <pre class="logbox" id="otaLogBox">Capture a snapshot to inspect recent update_engine OTA events.</pre>
+          </div>
+          <div class="card">
+            <h2>Persistent Kernel Crash Logs (<code>/sys/fs/pstore</code>)</h2>
+            <pre class="logbox" id="pstoreBox">Capture a snapshot to inspect /sys/fs/pstore/console-ramoops (survives unexpected kernel panics &amp; watchdogs).</pre>
           </div>
         </div>
       </section>
@@ -610,6 +628,48 @@ sudo tcpdump -i wlan0 host &lt;DEVICE_IP&gt; -w privacy_audit.pcap</pre>
             <span class="chip" data-cat="live_dmesg">Live Snapshot dmesg</span>
           </div>
           <pre class="logbox" id="logViewerBox">Load a bugreport.zip or capture a live snapshot to inspect kernel &amp; firmware logs.</pre>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 7B: PVT MULTI-UNIT VARIANCE COMPARATOR                      -->
+      <!-- ================================================================ -->
+      <section id="view-pvt" class="view">
+        <div class="view-header">
+          <div>
+            <h1>🏭 PVT Multi-Unit Variance Comparator (10–20 Pilot Units)</h1>
+            <p>Compare multiple saved unit runs side-by-side against cohort medians — automatically flags factory assembly outliers (weak Wi-Fi antenna &gt; 5 dBm off, bad thermal pad &gt; +6°C, or slow boot &gt; +3s).</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btnLoadPvtSaved" class="primary">↻ Compare My Saved Runs</button>
+            <button id="btnLoadPvtDemo">🧪 Load 6-Unit Pilot Demo (Shows Outliers)</button>
+          </div>
+        </div>
+
+        <div id="pvtInterpBox" class="interp-box">
+          <div class="interp-headline"><span class="pill info">READY</span> Factory Pilot Consistency Analysis</div>
+          <div class="interp-body">Click <b>Compare My Saved Runs</b> to aggregate all saved <code>.zip</code> bundles in <code>runs/</code>, or click <b>🧪 Load 6-Unit Pilot Demo</b> to see automatic antenna &amp; heatsink outlier detection in action.</div>
+        </div>
+
+        <div class="grid grid-3" style="margin-bottom:14px;" id="pvtMedianCards"></div>
+
+        <div class="card">
+          <h2>Unit-to-Unit Cohort Scorecard</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Serial / Unit</th>
+                <th>HW Rev</th>
+                <th>Cold Boot (s)</th>
+                <th>Wi-Fi RSSI (dBm)</th>
+                <th>Peak SoC (°C)</th>
+                <th>Worst p99 (ms)</th>
+                <th>Slot / AVB</th>
+                <th>Status &amp; Automated Outlier Flags</th>
+              </tr>
+            </thead>
+            <tbody id="pvtTableBody"><tr><td colspan="8" style="color:var(--muted)">Click a button above to run PVT variance comparison.</td></tr></tbody>
+          </table>
         </div>
       </section>
 

@@ -87,6 +87,7 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewName}`));
   if (viewName === "report") generateReleaseReport();
   if (viewName === "timeline") renderTimeline();
+  if (viewName === "pvt") loadPvtVariance(false);
 }
 
 document.querySelectorAll(".nav-item").forEach((item) => {
@@ -342,8 +343,8 @@ function renderAll() {
     ["Build Fingerprint", `<code style="font-size:11px">${escapeHtml(d.device.fingerprint || "—")}</code>`],
     ["Linux Kernel", `<code style="font-size:11px">${escapeHtml(d.device.kernel || "—")}</code>`],
     ["Active A/B Slot & AVB", `Slot <code>${escapeHtml(d.device.slot || "—")}</code> | Verified Boot: <span class="pill ${d.device.avb === "green" ? "pass" : "warn"}">${escapeHtml(d.device.avb || "—")}</span>`],
-    ["Last Boot Reason", `<code>${escapeHtml(d.device.boot_reason || "—")}</code>`],
-    ["Total RAM", `${d.device.ram_gb ? d.device.ram_gb + " GB" : "—"}`],
+    ["Last Boot Reason", `<code>${escapeHtml(d.device.boot_reason || "—")}</code>${d.device.boot_time_s ? ` | Cold Boot: <b>${d.device.boot_time_s}s</b>` : ""}`],
+    ["Total RAM / GPU Clock", `${d.device.ram_gb ? d.device.ram_gb + " GB" : "—"} | GPU: <b>${d.gpu_mhz != null ? d.gpu_mhz + " MHz" : "N/A"}</b>`],
   ];
   $("deviceMetaTable").innerHTML = metaRows.map(([k, v]) => `<tr><td style="color:var(--muted); width:36%">${k}</td><td>${v}</td></tr>`).join("");
 
@@ -409,6 +410,21 @@ function renderAll() {
     ["Total RSS (Resident Set Size)", `${d.memory.total_rss_mb ?? "N/A"} MB — Includes full shared libraries`],
   ].map(([k, v]) => `<tr><td style="color:var(--muted); width:38%">${k}</td><td>${v}</td></tr>`).join("");
 
+  // Display / HDMI / CEC & Audio
+  if ($("pillGpuClock")) $("pillGpuClock").textContent = `GPU: ${d.gpu_mhz != null ? d.gpu_mhz + " MHz" : "N/A"}`;
+  const da = d.display_audio || {};
+  const hzLow = da.refresh_hz != null && da.refresh_hz < 50;
+  const underrunWarn = (da.audio_underruns || 0) > 0;
+  if ($("displayAudioTable")) {
+    $("displayAudioTable").innerHTML = [
+      ["Active Resolution", `<b>${escapeHtml(da.resolution || "Unknown")}</b> (${escapeHtml(da.display_state || "—")})`],
+      ["Refresh Rate (Hz)", `<span class="pill ${hzLow ? "warn" : "pass"}">${da.refresh_hz != null ? da.refresh_hz + " Hz" : "N/A"}</span> ${hzLow ? "(Check 30Hz fallback on 60Hz TV!)" : ""}`],
+      ["HDMI-CEC Control", `<code>${escapeHtml(da.cec_status || "N/A")}</code>`],
+      ["Audio Sample Rate", `<code>${escapeHtml(da.audio_sample_rate || "Unknown")}</code>`],
+      ["Audio Underruns", `<span class="pill ${underrunWarn ? "warn" : "pass"}">${da.audio_underruns ?? 0}</span> ${underrunWarn ? "(Audio dropout/crackle risk!)" : "(Clean)"}`],
+    ].map(([k, v]) => `<tr><td style="color:var(--muted); width:40%">${k}</td><td>${v}</td></tr>`).join("");
+  }
+
   // Subsystems
   $("wifiTable").innerHTML = [
     ["SSID", `<code>${escapeHtml(d.wifi.ssid)}</code>`],
@@ -456,6 +472,9 @@ sudo tcpdump -i wlan0 host ${d.wifi.ip} -w privacy_audit.pcap`;
     ["Last Boot Reason", `<code>${d.device.boot_reason || "unknown"}</code>`],
     ["Build Type", `<code>${d.device.build_type || "unknown"}</code>`],
   ].map(([k, v]) => `<tr><td style="color:var(--muted)">${k}</td><td>${v}</td></tr>`).join("");
+
+  if ($("otaLogBox")) $("otaLogBox").textContent = d.ota_log_raw || "(No live update_engine log entries captured)";
+  if ($("pstoreBox")) $("pstoreBox").textContent = d.pstore_raw || "(No /sys/fs/pstore crash files detected)";
 
   renderLabInterpretations();
   renderCharts();
@@ -776,6 +795,7 @@ function renderCharts() {
   drawLineChart("chartClocks", [
     { color: "#38bdf8", values: S.map((x) => x.cpus?.[0]?.cur_mhz) },
     { color: "#a855f7", values: S.map((x) => x.cpus?.[4]?.cur_mhz) },
+    { color: "#22c55e", values: S.map((x) => x.gpu_mhz) },
   ], 0, 3000);
 
   const maxMem = Math.max(1500, ...S.map((x) => x.memory?.total_pss_mb || 0)) * 1.15;
@@ -1178,6 +1198,50 @@ $("btnSleepWake").addEventListener("click", async () => {
   toast(res.message || "Sleep/Wake triggered.");
 });
 
+async function loadPvtVariance(useDemo = false) {
+  const res = await fetch(`/api/pvt_compare?demo=${useDemo ? "1" : "0"}`).then((r) => r.json());
+  if (!res.ok) return;
+  $("badgePvt").textContent = res.unit_count;
+  const med = res.medians || {};
+  $("pvtMedianCards").innerHTML = `
+    <div class="card"><div class="kpi-label">Cohort Median Cold Boot</div><div class="kpi-val">${med.boot_s != null ? med.boot_s + " s" : "N/A"}</div><div class="kpi-sub">Tolerance: &le; +3.0s above median</div></div>
+    <div class="card"><div class="kpi-label">Cohort Median Wi-Fi RSSI</div><div class="kpi-val">${med.rssi_dbm != null ? med.rssi_dbm + " dBm" : "N/A"}</div><div class="kpi-sub">Tolerance: within &plusmn;5 dBm (catches bad antenna)</div></div>
+    <div class="card"><div class="kpi-label">Cohort Median Peak SoC</div><div class="kpi-val">${med.peak_temp_c != null ? med.peak_temp_c + " °C" : "N/A"}</div><div class="kpi-sub">Tolerance: within &plusmn;6°C (catches bad TIM pad)</div></div>
+  `;
+
+  const box = $("pvtInterpBox");
+  if (res.unit_count === 0) {
+    box.className = "interp-box";
+    box.innerHTML = `<div class="interp-headline"><span class="pill info">NO SAVED RUNS</span> Save runs from multiple devices (or click "🧪 Load 6-Unit Pilot Demo") to compare unit-to-unit variance.</div>`;
+    $("pvtTableBody").innerHTML = `<tr><td colspan="8" style="color:var(--muted)">No saved unit runs found in <code>runs/</code> yet.</td></tr>`;
+    return;
+  }
+
+  const hasOutliers = res.outlier_count > 0;
+  box.className = "interp-box " + (hasOutliers ? "fail" : "pass");
+  box.innerHTML = `
+    <div class="interp-headline"><span class="pill ${hasOutliers ? "red" : "pass"}">${hasOutliers ? `${res.outlier_count} OUTLIER UNIT(S) FLAGGED` : "COHORT CONSISTENT — PASS"}</span> ${res.demo ? "6-Unit PVT Pilot Demo" : `Comparing ${res.unit_count} Saved Run(s)`}</div>
+    <div class="interp-body">${hasOutliers
+      ? "One or more pilot units deviated outside factory tolerances. Quarantine flagged serial numbers for Hardware Failure Analysis (FA) and audit Factory End-of-Line Test (EOLT) station thresholds before signing Mass Production (MP) Go/No-Go."
+      : "All sampled units sit cleanly within cohort tolerances for boot time, RF signal strength, and thermal performance."}</div>`;
+
+  $("pvtTableBody").innerHTML = (res.units || []).map((u) => `
+    <tr>
+      <td><b><code>${escapeHtml(u.serial)}</code></b><div style="font-size:10.5px; color:var(--muted)">${escapeHtml(u.run_file)}</div></td>
+      <td><code>${escapeHtml(u.hw_rev)}</code></td>
+      <td>${u.boot_s != null ? u.boot_s + "s" : "—"}</td>
+      <td>${u.rssi_dbm != null ? u.rssi_dbm + " dBm" : "—"}</td>
+      <td>${u.peak_temp_c != null ? u.peak_temp_c + "°C" : "—"}</td>
+      <td>${u.worst_p99_ms != null ? u.worst_p99_ms + " ms" : "—"}</td>
+      <td><code>${escapeHtml(u.slot)}</code> / <span class="pill ${u.avb === "green" ? "pass" : "warn"}">${escapeHtml(u.avb)}</span></td>
+      <td>
+        <span class="pill ${u.status === "OUTLIER" ? "red" : "pass"}">${u.status}</span>
+        ${u.flags.length ? `<div style="font-size:11px; color:#fca5a5; margin-top:4px;">${u.flags.map(escapeHtml).join("<br>")}</div>` : ""}
+      </td>
+    </tr>
+  `).join("");
+}
+
 // Timeline Scrubber Wiring
 $("scrubberRange").addEventListener("input", (e) => setScrubIndex(parseInt(e.target.value, 10)));
 $("btnScrubFirst").addEventListener("click", () => setScrubIndex(0));
@@ -1191,6 +1255,8 @@ $("btnJumpRam").addEventListener("click", () => jumpToSpike("ram"));
 $("btnJumpFps").addEventListener("click", () => jumpToSpike("fps"));
 $("syncedLogFilter").addEventListener("input", renderTimelineSyncedLogs);
 $("btnCaptureFullBugreport").addEventListener("click", captureLiveBugreport);
+$("btnLoadPvtSaved").addEventListener("click", () => loadPvtVariance(false));
+$("btnLoadPvtDemo").addEventListener("click", () => loadPvtVariance(true));
 
 // Boot
 refreshDevices();

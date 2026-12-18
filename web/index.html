@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BeetleBench — Hardware, Firmware &amp; Embedded Android QA Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- TOP COMMAND BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" title="BeetleBench — Hard-Shell Hardware & Firmware QA Workbench" style="background:transparent; box-shadow:none; padding:0;">
+        <img src="beetlebench-icon.png" alt="BeetleBench" width="38" height="38" style="display:block; border-radius:9px;">
+      </div>
+      <div>
+        <div class="brand-title">BEETLEBENCH</div>
+        <div class="brand-sub">Hardware, Firmware &amp; Embedded Android QA Workbench</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="ctrl-group">
+        <label>1. Data Source</label>
+        <select id="sourceSelect" title="Switch between live ADB hardware or simulated DVT demos">
+          <option value="live">Live ADB Device (Auto)</option>
+          <option value="demo_healthy">Demo: DVT Device (Healthy)</option>
+          <option value="demo_fault">Demo: DVT Device (Thermal / OOM / Coex Fault)</option>
+        </select>
+      </div>
+
+      <div class="ctrl-group">
+        <label>2. Test Gate / Intention</label>
+        <select id="gateSelect">
+          <option value="EVT">EVT — Engineering Validation (Bring-Up)</option>
+          <option value="DVT" selected>DVT — Design Validation (Sealed Soak)</option>
+          <option value="PVT">PVT — Production Validation (Factory Pilot)</option>
+          <option value="FW_ONLY">Firmware / Kernel / Driver-Only Release</option>
+          <option value="OS_ONLY">Embedded Android OS / OTA Release</option>
+          <option value="BT_REMOTE">Bluetooth Peripheral MCU Firmware (BLE DFU)</option>
+        </select>
+      </div>
+
+      <div class="ctrl-group">
+        <label>3. Run Name</label>
+        <input id="runNameInput" type="text" value="DVT_Soak_Run1" style="width:140px">
+      </div>
+
+      <div class="ctrl-group">
+        <label>Poll Interval</label>
+        <select id="pollIntervalSelect" style="width:92px">
+          <option value="2000">2 sec</option>
+          <option value="5000" selected>5 sec</option>
+          <option value="15000">15 sec</option>
+          <option value="60000">60 sec</option>
+        </select>
+      </div>
+
+      <div style="display:flex; gap:6px; align-items:flex-end; padding-top:12px;">
+        <button id="btnCaptureOnce" class="primary">📸 Capture Once</button>
+        <button id="btnTogglePoll" class="success">▶ Start Live Soak</button>
+        <button id="btnSaveBundle" title="Save run telemetry, logs, and open the Interpretation Report">💾 Save &amp; Interpret Run</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- LEFT NAVIGATION SIDEBAR -->
+    <nav class="sidebar">
+      <div class="nav-section">Home &amp; Saved Runs</div>
+      <div class="nav-item active" data-view="home"><span>🏠 Start Here &amp; Saved Runs</span><span class="nav-badge" id="badgeRuns">0</span></div>
+      <div class="nav-item" data-view="timeline"><span>🎬 Timeline Scrubber &amp; Logs</span><span class="nav-badge" id="badgeTimeline">0</span></div>
+
+      <div class="nav-section">Dedicated Test Labs</div>
+      <div class="nav-item" data-view="thermal"><span>🔥 Thermal &amp; CPU Lab</span><span class="nav-badge" id="badgeTemp">--</span></div>
+      <div class="nav-item" data-view="fps"><span>🎮 FPS &amp; Frame-Pacing Lab</span><span class="nav-badge" id="badgeFps">--</span></div>
+      <div class="nav-item" data-view="memory"><span>🧠 Memory Leak Lab</span><span class="nav-badge" id="badgeMem">--</span></div>
+      <div class="nav-item" data-view="subsystems"><span>📡 Wi-Fi, BT &amp; Camera Lab</span><span class="nav-badge" id="badgeBand">--</span></div>
+      <div class="nav-item" data-view="ota"><span>🔄 OTA &amp; Slot A/B Lab</span><span class="nav-badge" id="badgeSlot">--</span></div>
+
+      <div class="nav-section">Log &amp; Archive Analysis</div>
+      <div class="nav-item" data-view="bugreport"><span>📦 Bugreport .zip Analyzer</span><span class="nav-badge" id="badgeTombs">0</span></div>
+
+      <div class="nav-section">Sign-Off &amp; Interpretation</div>
+      <div class="nav-item" data-view="checklist"><span>✅ Gate Checklist</span><span class="nav-badge" id="badgeChecklist">0%</span></div>
+      <div class="nav-item" data-view="report"><span>📊 Run Interpretation &amp; Export</span><span class="nav-badge" id="badgeVerdict">--</span></div>
+
+      <div class="sidebar-status">
+        <div style="font-weight:700; margin-bottom:4px;"><span id="connDot" class="dot amber"></span><span id="connText">Checking ADB...</span></div>
+        <div id="connSub" style="color:var(--muted); font-size:11px;">Plug in an Android/AOSP device via USB or pick a DVT Demo mode.</div>
+        <button id="btnRefreshDevices" class="sm" style="margin-top:8px; width:100%;">↻ Refresh ADB Devices</button>
+      </div>
+    </nav>
+
+    <!-- MAIN WORKBENCH CANVAS -->
+    <main class="main">
+      <!-- Banner shown whenever viewing a reloaded historical saved run -->
+      <div id="loadedRunBanner" class="loaded-banner">
+        <span id="loadedRunBannerText">Viewing Saved Run</span>
+        <button id="btnClearLoadedRun" class="sm">✕ Start Fresh Live Run</button>
+      </div>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 1: START HERE & SAVED RUNS                                  -->
+      <!-- ================================================================ -->
+      <section id="view-home" class="view active">
+        <div class="view-header">
+          <div>
+            <h1>Start Here &amp; Saved Runs</h1>
+            <p>Pick a device or Demo mode, run any dedicated test lab on the left, then save &amp; open your Run Interpretation Report.</p>
+          </div>
+          <div id="verdictPillWrap"><span class="pill info">AWAITING CAPTURE</span></div>
+        </div>
+
+        <div class="howto-box">
+          <div class="howto-title">How to Use BeetleBench (3 Simple Steps)</div>
+          <div class="steps-row">
+            <div class="step-card"><span class="step-num">1</span><b>Choose Source &amp; Gate:</b> Keep <b>Live ADB Device</b> for plugged-in hardware, or pick a <b>DVT Demo</b> mode in the top bar to test offline.</div>
+            <div class="step-card"><span class="step-num">2</span><b>Run a Dedicated Lab:</b> Click <b>Thermal</b>, <b>FPS</b>, <b>Memory</b>, <b>Wi-Fi/BT/Camera</b>, or <b>OTA</b> on the left — each lab explains step-by-step how to execute it!</div>
+            <div class="step-card"><span class="step-num">3</span><b>Save &amp; Open Interpretation:</b> Click <b>💾 Save &amp; Interpret Run</b> anytime — or click <b>📊 Open &amp; Interpret</b> on any saved `.zip` below to reload its charts &amp; verdict!</div>
+          </div>
+        </div>
+
+        <div class="grid grid-4" style="margin-bottom:14px;">
+          <div class="card">
+            <div class="kpi-label">SoC CPU Temperature</div>
+            <div class="kpi-val" id="kpiCpuTemp">-- °C</div>
+            <div class="kpi-sub" id="kpiThrottle">Throttle Status: --</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">FPS 1% Low (99th Pct)</div>
+            <div class="kpi-val" id="kpiFps">--</div>
+            <div class="kpi-sub" id="kpiJank">p99: -- ms | Jank: --%</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Memory (Total PSS)</div>
+            <div class="kpi-val" id="kpiPss">-- MB</div>
+            <div class="kpi-sub" id="kpiNative">Native Heap: -- MB</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Wi-Fi Band &amp; RSSI</div>
+            <div class="kpi-val" id="kpiWifi">-- dBm</div>
+            <div class="kpi-sub" id="kpiBand">Band: -- | Speed: --</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <h2>Saved Runs Library (<code>runs/</code>) — Open Any Previous Capture for Charts &amp; Interpretation
+            <button id="btnReloadRuns" class="sm">↻ Refresh</button>
+          </h2>
+          <table>
+            <thead><tr><th>Saved Run Bundle (`.zip`)</th><th>Size</th><th>Captured At</th><th>Actions</th></tr></thead>
+            <tbody id="savedRunsTable"><tr><td colspan="4" style="color:var(--muted)">No saved runs yet. Click <b>Capture Once</b> or <b>Start Live Soak</b>, then click <b>💾 Save &amp; Interpret Run</b>.</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>Device &amp; Firmware Identity <span class="pill info" id="pillBuildType">--</span></h2>
+            <table>
+              <tbody id="deviceMetaTable">
+                <tr><td colspan="2" style="color:var(--muted)">Click <b>📸 Capture Once</b> above to read live device properties.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <h2>Automated 4-Layer Triage Findings</h2>
+            <div id="findingsList" style="color:var(--muted);">No samples captured yet.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 1B: VIDEO-EDITOR TIMELINE SCRUBBER & SYNCED LOGS            -->
+      <!-- ================================================================ -->
+      <section id="view-timeline" class="view">
+        <div class="view-header">
+          <div>
+            <h1>🎬 Synchronized Timeline Scrubber &amp; Log Inspector</h1>
+            <p>Scrub across CPU, Thermals, RAM, Battery &amp; FPS like a video editor — the right-hand log pane stays locked to the exact sample timestamp at your playhead.</p>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="btnCaptureFullBugreport" class="sm primary" title="Run adb bugreport to unlock lower-level KERNEL LOG (dmesg) + tombstones on locked retail user builds">📦 Capture Lower-Level Kernel Bugreport (ADB)</button>
+          </div>
+        </div>
+
+        <div class="scrubber-bar">
+          <div class="scrubber-top">
+            <div class="transport-btns">
+              <button id="btnScrubFirst" class="sm" title="First sample">⏮</button>
+              <button id="btnScrubPrev" class="sm" title="Previous sample">◀ -1</button>
+              <button id="btnScrubPlay" class="sm success" title="Auto-scrub through samples">▶ Play</button>
+              <button id="btnScrubNext" class="sm" title="Next sample">+1 ▶</button>
+              <button id="btnScrubLast" class="sm" title="Latest sample">⏭</button>
+            </div>
+            <div class="transport-btns">
+              <span style="font-size:11px; color:var(--muted); margin-right:2px;">Jump to Spike:</span>
+              <button id="btnJumpTemp" class="sm">🔥 Peak Temp</button>
+              <button id="btnJumpCpu" class="sm">⚡ Lowest CPU Clock</button>
+              <button id="btnJumpRam" class="sm">🧠 Peak RAM</button>
+              <button id="btnJumpFps" class="sm">🎮 Worst FPS</button>
+            </div>
+          </div>
+
+          <div class="scrubber-slider-row">
+            <span style="font-family:var(--mono); font-size:11.5px; color:var(--muted);">S1</span>
+            <input type="range" id="scrubberRange" class="scrubber-range" min="0" max="0" value="0">
+            <span id="scrubberMaxLabel" style="font-family:var(--mono); font-size:11.5px; color:var(--muted);">S0</span>
+          </div>
+
+          <div class="playhead-readout" id="playheadReadout">
+            <span>Capture samples (or click <b>📊 Open &amp; Interpret</b> on a Saved Run) to scrub synchronized charts &amp; logs.</span>
+          </div>
+        </div>
+
+        <div class="timeline-split">
+          <!-- LEFT: STACKED SYNCHRONIZED TELEMETRY TRACKS -->
+          <div>
+            <div class="track-card">
+              <div class="track-header">
+                <span>Track 1 — Thermals (°C): CPU (Red) &amp; Outer Skin (Green)</span>
+                <span class="pill info" id="trackValTemp">--</span>
+              </div>
+              <div class="track-chart" id="trackThermal"></div>
+            </div>
+
+            <div class="track-card">
+              <div class="track-header">
+                <span>Track 2 — CPU Clocks (MHz): cpu0 (Cyan) &amp; cpu4 (Purple)</span>
+                <span class="pill info" id="trackValCpu">--</span>
+              </div>
+              <div class="track-chart" id="trackCpu"></div>
+            </div>
+
+            <div class="track-card">
+              <div class="track-header">
+                <span>Track 3 — RAM (MB): Total PSS (Indigo) &amp; C/C++ Native Heap (Pink)</span>
+                <span class="pill info" id="trackValRam">--</span>
+              </div>
+              <div class="track-chart" id="trackRam"></div>
+            </div>
+
+            <div class="track-card">
+              <div class="track-header">
+                <span>Track 4 — Battery % (Teal) &amp; FPS p99 Frame Time ms (Amber)</span>
+                <span class="pill info" id="trackValBatt">--</span>
+              </div>
+              <div class="track-chart" id="trackBattFps"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT: TIME-SYNCED LOG STREAM -->
+          <div class="card synced-log-pane">
+            <h2>
+              <span>📜 Synced Logs at Playhead</span>
+              <span class="pill info" id="syncedLogTs">--</span>
+            </h2>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+              <div class="chips" id="syncedLogTabs" style="margin:0;">
+                <span class="chip active" data-lmode="combined">Combined</span>
+                <span class="chip" data-lmode="logcat">Logcat (Android)</span>
+                <span class="chip" data-lmode="dmesg">Kernel (dmesg)</span>
+              </div>
+              <input id="syncedLogFilter" type="text" placeholder="Filter logs (e.g. thermal, error, hci)..." style="flex:1; min-width:140px; padding:4px 8px; font-size:11.5px;">
+            </div>
+            <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">
+              <b>Tip:</b> Click or drag across any chart on the left to scrub! On unlocked <code>userdebug</code> EVT/DVT builds, both live <code>logcat</code> &amp; kernel <code>dmesg</code> sync per sample; on locked retail <code>user</code> builds, live <code>logcat</code> syncs per sample and <b>Capture Lower-Level Kernel Bugreport</b> unlocks full <code>dmesg</code> + tombstones.
+            </div>
+            <pre class="logbox" id="syncedLogBox">No sample selected yet.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 2: DEDICATED THERMAL & CPU THROTTLING LAB                   -->
+      <!-- ================================================================ -->
+      <section id="view-thermal" class="view">
+        <div class="view-header">
+          <div>
+            <h1>🔥 Thermal &amp; CPU Throttling Lab</h1>
+            <p>Prove a sealed hardware enclosure survives sustained heavy workloads without thermal runaway, critical shutdowns, or severe clock throttling.</p>
+          </div>
+          <button id="btnThermalClear" class="sm">Clear Samples</button>
+        </div>
+
+        <div class="howto-box">
+          <div class="howto-title">How to Perform a Thermal &amp; CPU Soak Test</div>
+          <div class="steps-row">
+            <div class="step-card"><span class="step-num">1</span><b>Capture Idle Baseline:</b> Click <b>📸 Capture Once</b> while the device is cool/idle to record baseline °C &amp; max CPU clocks.</div>
+            <div class="step-card"><span class="step-num">2</span><b>Run Heavy Workload:</b> Launch a heavy 3D app/game (2–4 hrs for DVT, 30 min for PVT variance) and click <b>▶ Start Live Soak</b>.</div>
+            <div class="step-card"><span class="step-num">3</span><b>Check Equilibrium &amp; Clocks:</b> Pass = temps plateau safely (&le; 85°C SoC, &le; 47°C outer skin) without CPU/GPU clocks crashing downward.</div>
+          </div>
+        </div>
+
+        <div id="thermalInterpBox" class="interp-box">
+          <div class="interp-headline"><span class="pill info">AWAITING DATA</span> Plain-English Thermal Interpretation</div>
+          <div class="interp-body">Capture at least 1 sample (or start a Live Soak) to automatically analyze thermal headroom, outer-skin safety, and CPU clock throttling.</div>
+        </div>
+
+        <div class="grid grid-2" style="margin-bottom:14px;">
+          <div class="card">
+            <h2>Temperature Over Time (°C) <span class="pill info">Target &le; 85°C SoC / &le; 47°C Skin</span></h2>
+            <div class="chart-wrap" id="chartThermals"></div>
+            <div class="chart-legend">
+              <span><i class="legend-swatch" style="background:#ef4444"></i>CPU Subsystem</span>
+              <span><i class="legend-swatch" style="background:#f59e0b"></i>GPU Subsystem</span>
+              <span><i class="legend-swatch" style="background:#38bdf8"></i>RF Amp (Wi-Fi/BT)</span>
+              <span><i class="legend-swatch" style="background:#22c55e"></i>Outer Skin</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>CPU Cluster Clocks (MHz) <span class="pill info">Drop Below Max = Throttling</span></h2>
+            <div class="chart-wrap" id="chartClocks"></div>
+            <div class="chart-legend">
+              <span><i class="legend-swatch" style="background:#38bdf8"></i>Efficiency Core (cpu0)</span>
+              <span><i class="legend-swatch" style="background:#a855f7"></i>Performance Core (cpu4)</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>8-Core ARM CPU Frequencies (Current vs. Max)</h2>
+            <table>
+              <thead><tr><th>Core</th><th>Current</th><th>Max</th><th>Clock Ratio</th></tr></thead>
+              <tbody id="cpuCoreTable"><tr><td colspan="4" style="color:var(--muted)">Capture a snapshot to inspect CPU cores.</td></tr></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h2>Thermal Zones &amp; HAL Throttling Status</h2>
+            <table>
+              <thead><tr><th>Sensor</th><th>Temp (°C)</th><th>Throttle Status</th></tr></thead>
+              <tbody id="thermalSensorTable"><tr><td colspan="3" style="color:var(--muted)">Capture a snapshot to inspect thermal zones.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 3: DEDICATED FPS & FRAME-PACING LAB                         -->
+      <!-- ================================================================ -->
+      <section id="view-fps" class="view">
+        <div class="view-header">
+          <div>
+            <h1>🎮 FPS &amp; Frame-Pacing Lab (<code>dumpsys gfxinfo</code>)</h1>
+            <p>Catch micro-stutters and thermal frame drops by measuring <b>99th-Percentile Frame Time (p99 ms)</b>, <b>FPS 1% Low</b>, and <b>Jank %</b> — not just misleading average FPS.</p>
+          </div>
+        </div>
+
+        <div class="howto-box">
+          <div class="howto-title">How to Perform an FPS Test (Step-by-Step — Why QA Needs This)</div>
+          <div class="steps-row">
+            <div class="step-card"><span class="step-num">1</span><b>Target the Running App:</b> Open a game/3D app on the device, then click <b>🔍 Auto-Detect Open App</b> below (so <code>gfxinfo</code> targets the active package).</div>
+            <div class="step-card"><span class="step-num">2</span><b>Reset Counters &amp; Play:</b> Click <b>↺ Reset Frame Counters</b>, then actively move/play on the device for 30–60 seconds (or start Live Soak).</div>
+            <div class="step-card"><span class="step-num">3</span><b>Read p99 Frame Time:</b> 60 FPS = <b>16.67 ms/frame</b>. If <code>p99</code> climbs &gt; <b>22 ms</b> (&lt; 45 FPS 1% low), users feel visible stutter! Cross-check Thermal Lab to isolate FW vs. App.</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <h2>FPS Test Target Controls</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <label style="font-size:12px; color:var(--muted);">Target Package:</label>
+            <input id="pkgInput" type="text" value="system_server" style="width:240px" placeholder="e.g. com.example.stressapp">
+            <button id="btnDetectPkg" class="primary">🔍 Auto-Detect Open App (ADB)</button>
+            <button id="btnResetGfx">↺ Reset Frame Counters (gfxinfo reset)</button>
+            <button id="btnCaptureFps" class="success">📸 Measure FPS Now</button>
+          </div>
+          <div style="font-size:11.5px; color:var(--muted); margin-top:6px;">
+            Note: <code>system_server</code> does not render game frames — open any UI app or 3D game and click <b>Auto-Detect Open App</b> (or switch to a <b>DVT Demo</b> mode to see live FPS charts immediately).
+          </div>
+        </div>
+
+        <div id="fpsInterpBox" class="interp-box">
+          <div class="interp-headline"><span class="pill info">AWAITING DATA</span> Plain-English FPS &amp; Frame-Pacing Interpretation</div>
+          <div class="interp-body">Run a measurement on an active rendering app (or DVT Demo) to evaluate 60 FPS frame budget, 1% low stutter, and Jank %.</div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>Frame Time Over Time — p99 (ms) &amp; Jank (%)</h2>
+            <div class="chart-wrap" id="chartGfx"></div>
+            <div class="chart-legend">
+              <span><i class="legend-swatch" style="background:#22c55e"></i>99th Percentile Frame Time (ms)</span>
+              <span><i class="legend-swatch" style="background:#f59e0b"></i>Jank %</span>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Latest Frame-Time Percentile Breakdown</h2>
+            <table>
+              <tbody id="fpsDetailTable"><tr><td style="color:var(--muted)">No FPS frame data captured yet.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 4: DEDICATED MEMORY LEAK (PSS / NATIVE HEAP) LAB            -->
+      <!-- ================================================================ -->
+      <section id="view-memory" class="view">
+        <div class="view-header">
+          <div>
+            <h1>🧠 Memory Leak Lab (<code>dumpsys meminfo</code>)</h1>
+            <p>Detect slow RAM leaks before they trigger Linux Out-of-Memory (<code>OOM</code>) kills during 2–4 hour active sessions or 12-hour overnight idle soaks.</p>
+          </div>
+        </div>
+
+        <div class="howto-box">
+          <div class="howto-title">How to Perform a Memory Leak Test</div>
+          <div class="steps-row">
+            <div class="step-card"><span class="step-num">1</span><b>Pick Target Process:</b> Use <code>system_server</code> (for OS overnight idle leaks) OR click <b>🔍 Auto-Detect Open App</b> for a running game/app.</div>
+            <div class="step-card"><span class="step-num">2</span><b>Sample Over Time:</b> Click <b>▶ Start Live Soak</b> (set Poll Interval to 15s–60s) and let the device run for 30+ minutes (2–4 hrs for DVT).</div>
+            <div class="step-card"><span class="step-num">3</span><b>Watch the Slope:</b> Healthy memory plateaus flat (&lt; 5% growth/hr). A steady upward staircase in <b>Native Heap</b> (C/C++) or <b>Graphics</b> = confirmed memory leak!</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <h2>Memory Target Quick Controls</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button id="btnTargetSys" class="sm">Target: system_server (OS Leak)</button>
+            <button id="btnDetectPkgMem" class="sm primary">🔍 Auto-Detect Foreground App</button>
+            <button id="btnCaptureMem" class="sm success">📸 Sample Memory Now</button>
+            <span class="pill info" id="pillMemSlope">Run Drift: --</span>
+          </div>
+        </div>
+
+        <div id="memInterpBox" class="interp-box">
+          <div class="interp-headline"><span class="pill info">AWAITING DATA</span> Plain-English Memory Interpretation</div>
+          <div class="interp-body">Capture at least 2 samples over time to calculate Proportional Set Size (PSS) leak slope and inspect C/C++ Native Heap vs. Dalvik Heap.</div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>Total PSS &amp; Native Heap Over Time (MB)</h2>
+            <div class="chart-wrap" id="chartMemory"></div>
+            <div class="chart-legend">
+              <span><i class="legend-swatch" style="background:#818cf8"></i>Total PSS (Proportional Set Size)</span>
+              <span><i class="legend-swatch" style="background:#f43f5e"></i>C/C++ Native Heap</span>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Memory Bucket Glossary &amp; Latest Reading</h2>
+            <table>
+              <tbody id="memDetailTable"><tr><td style="color:var(--muted)">Capture a snapshot to view memory buckets.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 5: WI-FI, BLUETOOTH, CAMERA & STORAGE LAB                   -->
+      <!-- ================================================================ -->
+      <section id="view-subsystems" class="view">
+        <div class="view-header">
+          <div>
+            <h1>📡 Wi-Fi, Bluetooth, Camera &amp; Storage Lab</h1>
+            <p>Validate <code>2.4 GHz</code> Wi-Fi/BT coexistence, Bluetooth peripheral HCI reasons, Camera ISP locks, eMMC storage fullness, and Sleep/Wake recovery.</p>
+          </div>
+          <button id="btnSleepWake" class="sm primary">⚡ Run 1x Sleep/Wake Cycle (ADB)</button>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>Wi-Fi Radio &amp; Network Fault-Injection (<code>tc/netem</code>)</h2>
+            <table><tbody id="wifiTable"><tr><td style="color:var(--muted)">No capture yet.</td></tr></tbody></table>
+            <h3>Quick Copy-Paste: Linux <code>tc/netem</code> &amp; Privacy <code>tcpdump</code> Audit</h3>
+            <pre class="logbox" id="netCommandsBox"># Inject 5% packet loss + 120ms ± 40ms jitter on Linux test AP:
+sudo tc qdisc add dev wlan0 root netem delay 120ms 40ms distribution normal loss 5%
+
+# Privacy Zero-Video-Upload Packet Capture (15 min active session):
+sudo tcpdump -i wlan0 host &lt;DEVICE_IP&gt; -w privacy_audit.pcap</pre>
+          </div>
+
+          <div class="card">
+            <h2>Bluetooth 5.0 &amp; Peripheral MCU Inspector</h2>
+            <pre class="logbox" id="btRawBox">Capture a snapshot to inspect Bluetooth stack &amp; bonded peripherals.</pre>
+            <h3>HCI Disconnect Reason Decoder</h3>
+            <table>
+              <tbody>
+                <tr><td><code>0x08</code></td><td><b>Connection Timeout</b> — Classic 2.4 GHz Wi-Fi coexistence interference or range drop</td></tr>
+                <tr><td><code>0x13</code></td><td><b>Remote User Terminated</b> — Peripheral MCU intentionally dropped (sleep/low battery/reset)</td></tr>
+                <tr><td><code>0x16</code></td><td><b>Terminated by Local Host</b> — Host Android OS Bluetooth stack dropped the link</td></tr>
+                <tr><td><code>0x3E</code></td><td><b>Failed to Establish</b> — Pairing or reconnect timing handshake failure</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <h2>Camera ISP &amp; Client Lock Status</h2>
+            <pre class="logbox" id="camRawBox">Capture a snapshot to inspect Android CameraService &amp; active client locks.</pre>
+          </div>
+
+          <div class="card">
+            <h2>eMMC Flash Storage (<code>df -h</code>) &amp; Non-Root DropBox Crashes</h2>
+            <table>
+              <thead><tr><th>Mount</th><th>Size</th><th>Used</th><th>Avail</th><th>Fullness</th></tr></thead>
+              <tbody id="storageTable"><tr><td colspan="5" style="color:var(--muted)">No capture yet.</td></tr></tbody>
+            </table>
+            <h3>System Crash Log (<code>dumpsys dropbox</code>)</h3>
+            <pre class="logbox" id="dropboxBox">No capture yet.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 6: OTA & SLOT A/B LAB                                       -->
+      <!-- ================================================================ -->
+      <section id="view-ota" class="view">
+        <div class="view-header">
+          <div>
+            <h1>🔄 Over-the-Air (OTA) &amp; Android Seamless Slot A/B Lab</h1>
+            <p>Inspect active vs. inactive partitions, Android Verified Boot (<code>AVB</code>), shared <code>/userdata</code> rollback compatibility, and <code>update_engine</code> error codes.</p>
+          </div>
+        </div>
+
+        <div class="ab-grid" style="margin-bottom:14px;">
+          <div class="slot-box" id="slotBoxA">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>SLOT A (<code>_a</code>)</strong>
+              <span class="pill info" id="slotBadgeA">--</span>
+            </div>
+            <p style="font-size:12px; color:var(--muted); margin:8px 0 0;">Contains <code>boot_a</code>, <code>system_a</code>, <code>vendor_a</code>, <code>vbmeta_a</code>. Untouched while Slot B flashes.</p>
+          </div>
+          <div class="slot-box" id="slotBoxB">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>SLOT B (<code>_b</code>)</strong>
+              <span class="pill info" id="slotBadgeB">--</span>
+            </div>
+            <p style="font-size:12px; color:var(--muted); margin:8px 0 0;">Contains <code>boot_b</code>, <code>system_b</code>, <code>vendor_b</code>, <code>vbmeta_b</code>. Auto-rolls back if boot retries hit 0.</p>
+          </div>
+          <div class="slot-box shared-slot">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>SHARED <code>/userdata</code></strong>
+              <span class="pill warn">NOT DUPLICATED!</span>
+            </div>
+            <p style="font-size:12px; color:var(--muted); margin:8px 0 0;">Shared by BOTH Slot A &amp; Slot B! Always verify Slot A boots cleanly with user profiles &amp; saves after a Slot B rollback.</p>
+          </div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h2>Active Security &amp; Boot State</h2>
+            <table><tbody id="otaStateTable"><tr><td style="color:var(--muted)">Capture a snapshot to read OTA &amp; AVB state.</td></tr></tbody></table>
+          </div>
+          <div class="card">
+            <h2><code>update_engine</code> Error Code Decoder</h2>
+            <table>
+              <thead><tr><th>Code</th><th>Constant</th><th>QA Meaning</th></tr></thead>
+              <tbody>
+                <tr><td><code>0</code></td><td><code>kSuccess</code></td><td>OTA verified &amp; applied cleanly; ready for reboot</td></tr>
+                <tr><td><code>9</code></td><td><code>kDownloadTransferError</code></td><td>Wi-Fi dropped mid-download (must resume cleanly!)</td></tr>
+                <tr><td><code>12</code></td><td><code>kDownloadPayloadVerificationError</code></td><td>Signature mismatch (PASS for tampered test; P0 for prod RC!)</td></tr>
+                <tr><td><code>48</code></td><td><code>kNotEnoughSpace</code></td><td>Storage 98% full (must show graceful low-space prompt)</td></tr>
+                <tr><td><code>52</code></td><td><code>kFilesystemVerifierError</code></td><td>Read-back SHA-256 mismatch on inactive slot (flash/eMMC error)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 7: BUGREPORT .ZIP ANALYZER                                  -->
+      <!-- ================================================================ -->
+      <section id="view-bugreport" class="view">
+        <div class="view-header">
+          <div>
+            <h1>📦 Bugreport <code>.zip</code> &amp; Kernel Log Analyzer</h1>
+            <p>Unlocks <code>KERNEL LOG (dmesg)</code>, Native Crash Tombstones, Android Verified Boot (<code>AVB</code>), and <code>update_engine</code> OTA history — even from locked retail <code>user</code> builds!</p>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <h2>Import Local <code>adb bugreport</code> Archive</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input id="bugreportPathInput" type="text" placeholder="/path/to/adb_bugreport.zip" style="flex:1; min-width:280px;">
+            <button id="btnAnalyzeBugreport" class="primary">🔍 Analyze Bugreport .zip</button>
+          </div>
+          <div id="bugreportMeta" style="margin-top:10px; font-size:12px; color:var(--muted);">Generate a report with <code>adb bugreport ./bugreport.zip</code>, paste the full path above, and click <b>Analyze Bugreport .zip</b>.</div>
+        </div>
+
+        <div id="bugreportInterpBox" class="interp-box" style="display:none;">
+          <div class="interp-headline" id="bugreportInterpHeadline"></div>
+          <div class="interp-body" id="bugreportInterpBody"></div>
+        </div>
+
+        <div class="grid grid-2" style="margin-bottom:14px;">
+          <div class="card">
+            <h2>Native Crash Tombstones (Auto-Layer Isolated)</h2>
+            <div id="tombstonesWrap" style="color:var(--muted);">No bugreport loaded yet.</div>
+          </div>
+
+          <div class="card">
+            <h2>Android Verified Boot (AVB) &amp; Kernel Identity</h2>
+            <table><tbody id="bugreportAvbTable"><tr><td style="color:var(--muted)">No bugreport loaded yet.</td></tr></tbody></table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Kernel Log (<code>dmesg</code>) &amp; OTA Red-Flag Scanner</h2>
+          <div class="chips" id="logFilterChips">
+            <span class="chip active" data-cat="panics_errors">Panics / Errors</span>
+            <span class="chip" data-cat="thermal">Thermal / Throttle</span>
+            <span class="chip" data-cat="oom_memory">OOM / Memory</span>
+            <span class="chip" data-cat="bt_wifi">BT / Wi-Fi Radio</span>
+            <span class="chip" data-cat="camera_isp">Camera / ISP</span>
+            <span class="chip" data-cat="ota_avb">OTA / AVB</span>
+            <span class="chip" data-cat="kernel_head">Kernel Boot Header</span>
+            <span class="chip" data-cat="live_dmesg">Live Snapshot dmesg</span>
+          </div>
+          <pre class="logbox" id="logViewerBox">Load a bugreport.zip or capture a live snapshot to inspect kernel &amp; firmware logs.</pre>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 8: DYNAMIC GATE CHECKLIST                                   -->
+      <!-- ================================================================ -->
+      <section id="view-checklist" class="view">
+        <div class="view-header">
+          <div>
+            <h1 id="checklistTitle">Gate Execution Checklist</h1>
+            <p>Automatically adapts test cases to your selected <b>Test Gate / Intention</b> in the top bar and feeds directly into your Go / Conditional Go / Hold report.</p>
+          </div>
+          <div style="display:flex; gap:10px; align-items:center;">
+            <span class="pill info" id="checklistStats">0 / 0 Passed (0%)</span>
+            <button id="btnMarkAllPass" class="sm">Mark All Pass</button>
+            <button id="btnResetChecklist" class="sm">Reset</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:75px;">ID</th>
+                <th style="width:170px;">Subsystem</th>
+                <th>What to Verify &amp; Exact Criteria</th>
+                <th style="width:130px;">Status</th>
+                <th style="width:200px;">Run Notes / Evidence</th>
+              </tr>
+            </thead>
+            <tbody id="checklistTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 9: VISUAL RUN INTERPRETATION & REPORT EXPORT                -->
+      <!-- ================================================================ -->
+      <section id="view-report" class="view">
+        <div class="view-header">
+          <div>
+            <h1>📊 Run Interpretation &amp; Executive Report Export</h1>
+            <p>Plain-English visual verdict of your active or reopened Run, plus one-click Markdown, Jira Bug Ticket, PDF Print, and Evidence <code>.zip</code> exports.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;" class="no-print">
+            <button id="btnGenReleaseReport" class="primary">Release Readiness Report</button>
+            <button id="btnGenBugTicket">Jira Bug Report</button>
+            <button id="btnCopyReport">📋 Copy Markdown</button>
+            <button id="btnDownloadMd">⬇ Download .md</button>
+            <button id="btnPrintPdf">🖨 Print / Save PDF</button>
+          </div>
+        </div>
+
+        <!-- Visual Human-Readable Interpretation Dashboard -->
+        <div id="visualRunSummary" class="interp-box">
+          <div class="interp-headline"><span class="pill info">NO DATA YET</span> Capture a Run or Open a Saved Run from the Home tab to see its full interpretation.</div>
+          <div class="interp-body">BeetleBench evaluates Thermal Headroom, CPU Throttling, FPS 1% Lows, Memory Leak Slope, Gate Checklist Pass Rate, and 4-Layer Findings automatically.</div>
+        </div>
+
+        <div class="grid grid-4" style="margin-bottom:14px;" id="reportSummaryCards"></div>
+
+        <div class="card">
+          <h2 id="reportHeading">Executive Release Readiness Report (Markdown)</h2>
+          <textarea id="reportOutput" class="report-box"></textarea>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

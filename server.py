@@ -334,7 +334,7 @@ def parse_battery(raw: str) -> dict:
     return info
 
 
-def capture_live_adb_snapshot(serial: str | None, package_name: str = "system_server") -> dict:
+def capture_live_adb_snapshot(serial: str | None, package_name: str = "system_server", reset_gfx: bool = False) -> dict:
     meta_cmd = (
         'echo "serial=$(getprop ro.serialno)"; '
         'echo "model=$(getprop ro.product.model)"; '
@@ -376,6 +376,8 @@ def capture_live_adb_snapshot(serial: str | None, package_name: str = "system_se
     _, df_raw, _ = adb_shell(serial, "df -h", timeout=5)
     _, mem_raw, _ = adb_shell(serial, f"dumpsys meminfo {package_name} | grep -E 'Native Heap|Dalvik Heap|Graphics|TOTAL PSS|TOTAL RSS'", timeout=8)
     _, gfx_raw, _ = adb_shell(serial, f"dumpsys gfxinfo {package_name} framestats 2>/dev/null | grep -E 'Total frames|Janky|50th|90th|95th|99th'", timeout=6)
+    if reset_gfx and package_name and package_name != "system_server":
+        adb_shell(serial, f"dumpsys gfxinfo {package_name} reset 2>/dev/null", timeout=4)
     _, drop_raw, _ = adb_shell(serial, "dumpsys dropbox | head -n 25", timeout=6)
     _, batt_raw, _ = adb_shell(serial, "dumpsys battery", timeout=5)
     _, disp_raw, _ = adb_shell(serial, "dumpsys display | grep -E 'mActiveDisplayMode|DisplayModeRecord|mState=|mBaseDisplayInfo|real ' | head -n 12", timeout=6)
@@ -423,6 +425,7 @@ def capture_live_adb_snapshot(serial: str | None, package_name: str = "system_se
         "storage": storage,
         "memory": memory,
         "gfx": gfx,
+        "rolling_bucket_reset": bool(reset_gfx),
         "dropbox_raw": drop_raw,
         "ota_log_raw": ota_raw or "(No recent update_engine log entries in current logcat buffer)",
         "pstore_raw": pstore_raw or "(Empty / no crash logs in /sys/fs/pstore)",
@@ -1061,11 +1064,12 @@ class BeetleBenchHandler(BaseHTTPRequestHandler):
             mode = qs.get("mode", ["live"])[0]
             pkg = qs.get("pkg", ["system_server"])[0] or "system_server"
             serial = qs.get("serial", [None])[0]
+            reset_gfx = qs.get("reset_gfx", ["0"])[0] in ("1", "true", "yes")
             if mode == "demo_healthy":
                 return self.send_json(generate_demo_snapshot("healthy", pkg))
             if mode == "demo_fault":
                 return self.send_json(generate_demo_snapshot("fault_thermal_oom", pkg))
-            return self.send_json(capture_live_adb_snapshot(serial, pkg))
+            return self.send_json(capture_live_adb_snapshot(serial, pkg, reset_gfx=reset_gfx))
 
         if parsed.path == "/api/bugreport":
             zip_path = qs.get("path", [""])[0]

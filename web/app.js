@@ -174,6 +174,10 @@ async function captureSnapshot() {
   const pkg = $("pkgInput").value.trim() || "system_server";
   const params = new URLSearchParams({ mode, pkg });
   if (mode === "live" && state.activeSerial) params.set("serial", state.activeSerial);
+  // Auto-reset gfxinfo after each Live Soak bucket when Rolling Bucket Mode is enabled
+  if (state.pollTimer && $("chkAutoResetGfx")?.checked) {
+    params.set("reset_gfx", "1");
+  }
 
   try {
     const data = await fetch(`/api/snapshot?${params}`).then((r) => r.json());
@@ -224,6 +228,32 @@ function computeStats() {
   const worstP99 = p99Vals.length ? Math.max(...p99Vals) : null;
   const worstFps1Pct = worstP99 ? +(1000 / worstP99).toFixed(1) : null;
   const maxJank = jankVals.length ? Math.max(...jankVals) : null;
+
+  // Rolling-bucket FPS dip pattern analysis (1-time loading dip vs sustained/repeated stutter!)
+  let fpsBreachCount = 0;
+  let fpsMaxStreak = 0;
+  let curStreak = 0;
+  p99Vals.forEach((v) => {
+    if (v > 22) {
+      fpsBreachCount++;
+      curStreak++;
+      if (curStreak > fpsMaxStreak) fpsMaxStreak = curStreak;
+    } else {
+      curStreak = 0;
+    }
+  });
+  const fpsBucketCount = p99Vals.length;
+  const fpsBreachPct = fpsBucketCount ? +((fpsBreachCount / fpsBucketCount) * 100).toFixed(1) : 0;
+  // Classification: "NONE" | "CLEAN" | "ISOLATED" | "REPEATED" | "SUSTAINED"
+  let fpsPattern = "NONE";
+  if (fpsBucketCount > 0) {
+    if (fpsBreachCount === 0) fpsPattern = "CLEAN";
+    else if (fpsMaxStreak >= 2) fpsPattern = "SUSTAINED";
+    else if (fpsBreachCount === 1 && fpsBucketCount >= 3) fpsPattern = "ISOLATED";
+    else if (fpsBreachCount >= 2 || fpsBreachPct >= 20) fpsPattern = "REPEATED";
+    else fpsPattern = "ISOLATED";
+  }
+
   const pssDriftPct = pssVals.length >= 2 && pssVals[0] > 0
     ? +(((pssVals[pssVals.length - 1] - pssVals[0]) / pssVals[0]) * 100).toFixed(1)
     : null;
@@ -233,7 +263,12 @@ function computeStats() {
   const latestCpus = state.latest?.cpus || [];
   const throttledCores = latestCpus.filter((c) => c.pct < 70);
 
-  return { peakCpu, peakSkin, maxThrottle, worstP99, worstFps1Pct, maxJank, pssDriftPct, nativeDeltaMb, throttledCores, latestPss: pssVals[pssVals.length - 1] ?? null, latestNat: natVals[natVals.length - 1] ?? null };
+  return {
+    peakCpu, peakSkin, maxThrottle, worstP99, worstFps1Pct, maxJank,
+    fpsBucketCount, fpsBreachCount, fpsMaxStreak, fpsBreachPct, fpsPattern,
+    pssDriftPct, nativeDeltaMb, throttledCores,
+    latestPss: pssVals[pssVals.length - 1] ?? null, latestNat: natVals[natVals.length - 1] ?? null,
+  };
 }
 
 function renderLabInterpretations() {
@@ -264,24 +299,32 @@ function renderLabInterpretations() {
       <div class="interp-body"><b>What this means:</b> Zero thermal throttling observed across ${state.samples.length} sample(s). CPU clocks are operating freely near max frequency.</div>`;
   }
 
-  // 2. FPS Lab Interpretation
+  // 2. FPS Lab Interpretation (Distinguishes 1-time loading dip vs Repeated vs Sustained Stutter!)
   const fpsBox = $("fpsInterpBox");
-  if (st.worstP99 == null) {
+  if (st.fpsPattern === "NONE") {
     fpsBox.className = "interp-box";
     fpsBox.innerHTML = `
       <div class="interp-headline"><span class="pill info">NO RENDERED FRAMES FOR <code>${escapeHtml(d.package_name)}</code></span></div>
       <div class="interp-body"><b>Why:</b> <code>${escapeHtml(d.package_name)}</code> did not emit Android UI/game frames. Open a 3D app/game on your device, click <b>🔍 Auto-Detect Open App</b>, click <b>↺ Reset Frame Counters</b>, interact for 30s, then click <b>📸 Measure FPS Now</b> (or switch to a DVT Demo mode).</div>`;
-  } else if (st.worstP99 > 22) {
+  } else if (st.fpsPattern === "SUSTAINED" || st.fpsPattern === "REPEATED") {
+    const label = st.fpsPattern === "SUSTAINED"
+      ? `FAIL — SUSTAINED STUTTER (${st.fpsMaxStreak} CONSECUTIVE BUCKETS > 22ms)`
+      : `FAIL — REPEATED STUTTER (${st.fpsBreachCount}/${st.fpsBucketCount} BUCKETS > 22ms)`;
     fpsBox.className = "interp-box fail";
     fpsBox.innerHTML = `
-      <div class="interp-headline"><span class="pill red">FAIL — STUTTER DETECTED</span> Worst p99 = ${st.worstP99}ms (~${st.worstFps1Pct} FPS 1% Low) | Jank ${st.maxJank ?? "--"}%</div>
-      <div class="interp-body"><b>What this means:</b> 60 FPS requires frames in &le; 16.67ms (22ms = 45 FPS 1% low ceiling). At ${st.worstP99}ms, users visibly feel hitching.<br>
-      <b>Layer Isolation:</b> Check the <b>Thermal Lab</b> — if CPU/GPU clocks dropped at the same timestamp, it's <b>Layer 2A (Thermal/GPU Firmware)</b>; if thermals &amp; clocks are cool/maxed, it's <b>Layer 4 (App Rendering Spike)</b>.</div>`;
+      <div class="interp-headline"><span class="pill red">${label}</span> Worst p99 = ${st.worstP99}ms (~${st.worstFps1Pct} FPS 1% Low) | ${st.fpsBreachPct}% of buckets breached</div>
+      <div class="interp-body"><b>What this means:</b> This is NOT a one-time loading dip — <b>${st.fpsBreachCount} of ${st.fpsBucketCount}</b> sampled intervals breached the 22ms (45 FPS 1% low) budget (longest consecutive streak: <b>${st.fpsMaxStreak}</b>). Users visibly feel ongoing hitching.<br>
+      <b>Layer Isolation:</b> Check the <b>Thermal Lab</b> — if CPU/GPU clocks dropped at the same timestamp, it's <b>Layer 2A (Thermal/GPU Firmware)</b>; if thermals &amp; clocks stayed cool/maxed, it's <b>Layer 4 (App Rendering / GC Spike)</b>.</div>`;
+  } else if (st.fpsPattern === "ISOLATED") {
+    fpsBox.className = "interp-box warn";
+    fpsBox.innerHTML = `
+      <div class="interp-headline"><span class="pill warn">WATCH — 1 ISOLATED DIP (LIKELY LOADING)</span> 1 of ${st.fpsBucketCount} bucket(s) peaked at ${st.worstP99}ms (~${st.worstFps1Pct} FPS 1% Low)</div>
+      <div class="interp-body"><b>What this means:</b> Only <b>1 single interval</b> exceeded 22ms (no consecutive streak). A one-off dip during level loading or scene transitions is normally <b>NOT a release blocker</b>. Keep soaking with <b>Rolling Bucket Mode</b> checked to confirm whether it stays isolated or repeats!</div>`;
   } else {
     fpsBox.className = "interp-box pass";
     fpsBox.innerHTML = `
-      <div class="interp-headline"><span class="pill pass">PASS — SMOOTH FRAME PACING</span> Worst p99 = ${st.worstP99}ms (~${st.worstFps1Pct} FPS 1% Low) | Jank ${st.maxJank ?? "--"}%</div>
-      <div class="interp-body"><b>What this means:</b> 99% of rendered frames met the smoothness budget (&le; 22ms), keeping gameplay fluid without micro-stutters.</div>`;
+      <div class="interp-headline"><span class="pill pass">PASS — SMOOTH FRAME PACING</span> 0/${st.fpsBucketCount} breaches | Worst p99 = ${st.worstP99}ms (~${st.worstFps1Pct} FPS 1% Low) | Jank ${st.maxJank ?? "--"}%</div>
+      <div class="interp-body"><b>What this means:</b> Every sampled interval stayed within the smoothness budget (&le; 22ms), keeping playback fluid without micro-stutters.</div>`;
   }
 
   // 3. Memory Lab Interpretation
@@ -397,6 +440,7 @@ function renderAll() {
     ["95th Percentile", `${d.gfx.p95_ms != null ? d.gfx.p95_ms + " ms" : "N/A"}`],
     ["99th Percentile (p99)", `<b>${d.gfx.p99_ms != null ? d.gfx.p99_ms + " ms" : "N/A"}</b> (Target &le; 22 ms)`],
     ["Estimated FPS 1% Low", `<b>${d.gfx.est_fps_1pct_low != null ? d.gfx.est_fps_1pct_low + " FPS" : "N/A"}</b> (1000 / p99)`],
+    ["Soak Dip Pattern", `<span class="pill ${st.fpsPattern === "SUSTAINED" || st.fpsPattern === "REPEATED" ? "red" : (st.fpsPattern === "ISOLATED" ? "warn" : "pass")}">${st.fpsPattern}</span> (${st.fpsBreachCount}/${st.fpsBucketCount} buckets &gt; 22ms, max streak: ${st.fpsMaxStreak})`],
   ].map(([k, v]) => `<tr><td style="color:var(--muted); width:46%">${k}</td><td>${v}</td></tr>`).join("");
 
   // Memory Detail Table
@@ -1007,7 +1051,7 @@ function generateReleaseReport() {
 | :--- | :---: | :---: | :---: |
 | Gate Checklist Pass Rate | >= 95.0% | ${pct}% (${passed}/${items.length}, ${failed} Fail) | ${failed === 0 && parseFloat(pct) >= 95 ? "PASS" : "REVIEW"} |
 | Peak SoC CPU Temperature | <= 85.0 °C | ${st.peakCpu ?? "N/A"} °C | ${st.peakCpu != null && st.peakCpu > 85 ? "FAIL" : "PASS"} |
-| Worst Frame Time (99th Pct) | <= 22 ms (45 FPS 1% low) | ${st.worstP99 != null ? st.worstP99 + " ms (" + st.worstFps1Pct + " FPS)" : "N/A"} | ${st.worstP99 != null && st.worstP99 > 22 ? "FAIL" : "PASS"} |
+| Worst Frame Time (99th Pct) | <= 22 ms (45 FPS 1% low) | ${st.worstP99 != null ? st.worstP99 + " ms (" + st.worstFps1Pct + " FPS) — " + st.fpsPattern + " (" + st.fpsBreachCount + "/" + st.fpsBucketCount + " buckets, streak " + st.fpsMaxStreak + ")" : "N/A"} | ${st.fpsPattern === "SUSTAINED" || st.fpsPattern === "REPEATED" ? "FAIL" : (st.fpsPattern === "ISOLATED" ? "WATCH (1-time dip)" : "PASS")} |
 | Memory (PSS) Drift | < +5.0% / hr | ${st.pssDriftPct != null ? st.pssDriftPct + "%" : "Need 2+ samples"} | ${st.pssDriftPct != null && st.pssDriftPct > 5 ? "WARN" : "PASS"} |
 | Wi-Fi Band & Signal (RSSI) | Within ±5 dBm baseline | ${d?.wifi?.band || "N/A"} (${d?.wifi?.rssi_dbm ?? "N/A"} dBm) | INFO |
 
